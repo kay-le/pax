@@ -24,7 +24,9 @@ export WANDB_INIT_TIMEOUT=180
 export WANDB_START_METHOD=thread
 
 SEED=${1:-0}
-EXPERIMENT="ipd=welfare_shaper_att_v_tabular"
+#EXPERIMENT="ipd=welfare_shaper_att_v_tabular"
+#EXPERIMENT="ipd=welfare_noquad_shaper_att_v_tabular"         # cell 6
+EXPERIMENT="ipd=selfish_oppIR_noquad_shaper_att_v_tabular"   # cell 2
 start_time=$(date +%s)
 echo "Start W1 $EXPERIMENT (IR calibration): $(date '+%Y-%m-%d %H:%M:%S')"
 
