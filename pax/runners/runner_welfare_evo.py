@@ -13,6 +13,19 @@ The runner has two phases:
   2. **Training** — standard ES loop, but fitness is the Lagrangian:
          L = welfare + mu1*(R_shaper - v_bar_i) + mu2*(R_opp - v_bar_{-i})
      with dual ascent on mu1, mu2 after each generation.
+
+Ablation switches (all under ``welfare.*``; the defaults reproduce the full
+method exactly, so existing configs are unaffected):
+
+    w_self, w_opp          base objective  w_self*R_shaper + w_opp*R_opp.
+                           (1, 1) = utilitarian welfare, (1, 0) = selfish.
+    use_dual               False freezes mu_k at its initial value (mu1/mu2).
+    use_penalty            False sets rho_k = 0 and disables the rho schedule.
+    constrain_shaper       False drops the shaper IR constraint (mu1 = rho1 = 0).
+    constrain_opponent     False drops the opponent IR constraint (mu2 = rho2 = 0).
+
+Constraint function used in the write-up:  g_k = v_bar_k - R_k  (<= 0 is
+feasible).  The code works with the slack  s_k = -g_k = R_k - v_bar_k.
 """
 
 import glob as glob_mod
@@ -26,6 +39,7 @@ from typing import Any, Callable, NamedTuple
 import jax
 import jax.numpy as jnp
 from evosax import FitnessShaper
+from omegaconf import OmegaConf
 
 import wandb
 from pax.utils import MemoryState, TrainingState, save, load
@@ -106,7 +120,28 @@ class WelfareEvoRunner:
         self.violation_counter_1 = 0
         self.violation_counter_2 = 0
 
-        
+        # ------------------------------------------------------------------
+        # Ablation switches (defaults == full constrained-welfare method)
+        # ------------------------------------------------------------------
+        def _sel(key, default):
+            return OmegaConf.select(args, f"welfare.{key}", default=default)
+
+        self.w_self = float(_sel("w_self", 1.0))
+        self.w_opp = float(_sel("w_opp", 1.0))
+        self.use_dual = bool(_sel("use_dual", True))
+        self.use_penalty = bool(_sel("use_penalty", True))
+        self.constrain_shaper = bool(_sel("constrain_shaper", True))
+        self.constrain_opponent = bool(_sel("constrain_opponent", True))
+        self._apply_condition_masks()
+        print(
+            "[Ablation] "
+            f"w_self={self.w_self} w_opp={self.w_opp} "
+            f"use_dual={self.use_dual} use_penalty={self.use_penalty} "
+            f"constrain_shaper={self.constrain_shaper} "
+            f"constrain_opponent={self.constrain_opponent}"
+        )
+
+
 
         # ------------------------------------------------------------------
         # Vmap the environment (same pattern as EvoRunner)
@@ -363,6 +398,20 @@ class WelfareEvoRunner:
             f"Time to Compile Jax Methods: {time.time() - self.start_time} Seconds"
         )
 
+    def _apply_condition_masks(self):
+        """Zero the multipliers / penalties that the ablation switches turn
+        off. Called at init and again after a resume, so a checkpoint from a
+        different condition cannot leak a live mu or rho into this one."""
+        if not self.constrain_shaper:
+            self.mu1 = 0.0
+            self.rho1 = 0.0
+        if not self.constrain_opponent:
+            self.mu2 = 0.0
+            self.rho2 = 0.0
+        if not self.use_penalty:
+            self.rho1 = 0.0
+            self.rho2 = 0.0
+
     # ------------------------------------------------------------------
     # Checkpoint save / load  (builds on existing save_interval)
     # ------------------------------------------------------------------
@@ -557,6 +606,7 @@ class WelfareEvoRunner:
             self.violation_counter_1 = ckpt["violation_counter_1"]
             self.violation_counter_2 = ckpt["violation_counter_2"]
             log = ckpt["log"]
+            self._apply_condition_masks()
             print(
                 f"[Resume] Resuming from generation {start_gen}/{num_iters}"
                 f"  mu1={self.mu1:.4f}  mu2={self.mu2:.4f}"
@@ -600,15 +650,24 @@ class WelfareEvoRunner:
 
             # ---- Lagrangian fitness ----
             # L = welfare + mu1*(R1 - v_ref_1) + mu2*(R2 - v_ref_2)
+            # Base objective: w_self*R1 + w_opp*R2 ((1,1) == welfare_per_member).
+            # Disabled constraints already have mu_k = rho_k = 0.
             slack_1 = r1_per_member - self.v_ref_shaper
-            slack_2 = r2_per_member - self.v_ref_opponent   
+            slack_2 = r2_per_member - self.v_ref_opponent
+            base_term = self.w_self * r1_per_member + self.w_opp * r2_per_member
+            pen_1 = (self.rho1 / 2.0) * jnp.maximum(0.0, -slack_1)**2
+            pen_2 = (self.rho2 / 2.0) * jnp.maximum(0.0, -slack_2)**2
+            # Summed in the original order so the default config reproduces
+            # earlier runs bit-for-bit; the split terms below are for logging.
             fitness = (
-                welfare_per_member
+                base_term
                 + self.mu1 * slack_1
                 + self.mu2 * slack_2
-                - (self.rho1 / 2.0) * jnp.maximum(0.0, -slack_1)**2
-                - (self.rho2 / 2.0) * jnp.maximum(0.0, -slack_2)**2
+                - pen_1
+                - pen_2
             )
+            linear_term = self.mu1 * slack_1 + self.mu2 * slack_2
+            penalty_term = -pen_1 - pen_2
 #---------------------------------------Nash welfare---
             # _shift = 100.0
             # fitness = (
@@ -623,8 +682,11 @@ class WelfareEvoRunner:
             mean_r1 = float(r1_per_member.mean()) # mean over population → scalar, it is still episode return averaged over all envs, opps, outer steps
             mean_r2 = float(r2_per_member.mean())
             # mu_k <- max(0, mu_k - alpha * (R_k_bar - v_ref_k))
-            self.mu1 = max(0.0, self.mu1 - self.dual_lr * (mean_r1 - self.v_ref_shaper))
-            self.mu2 = max(0.0, self.mu2 - self.dual_lr * (mean_r2 - self.v_ref_opponent))
+            # (use_dual=False freezes mu_k at its initial value.)
+            if self.use_dual and self.constrain_shaper:
+                self.mu1 = max(0.0, self.mu1 - self.dual_lr * (mean_r1 - self.v_ref_shaper))
+            if self.use_dual and self.constrain_opponent:
+                self.mu2 = max(0.0, self.mu2 - self.dual_lr * (mean_r2 - self.v_ref_opponent))
 
             # After dual ascent update each generation
             shaper_violated = mean_r1 < self.v_ref_shaper
@@ -639,11 +701,15 @@ class WelfareEvoRunner:
             else:
                 self.violation_counter_2 = 0
 
-            if self.violation_counter_1 >= self.rho_patience:
+            # rho schedule only runs for an active penalty on an active constraint
+            # (counters still tick so violation streaks are logged either way).
+            pen_1_on = self.use_penalty and self.constrain_shaper
+            pen_2_on = self.use_penalty and self.constrain_opponent
+            if pen_1_on and self.violation_counter_1 >= self.rho_patience:
                 self.rho1 = min(self.rho1 * self.rho_multiplier, self.rho_max)
                 self.violation_counter_1 = 0
                 print(f"[Lagrangian] rho1 (shaper) increased to {self.rho1:.4f}")
-            if self.violation_counter_2 >= self.rho_patience:
+            if pen_2_on and self.violation_counter_2 >= self.rho_patience:
                 self.rho2 = min(self.rho2 * self.rho_multiplier, self.rho_max)
                 self.violation_counter_2 = 0
                 print(f"[Lagrangian] rho2 (opponent) increased to {self.rho2:.4f}")
@@ -759,6 +825,27 @@ class WelfareEvoRunner:
                     "train/lagrangian/rho2_opponent": self.rho2,
                     "train/lagrangian/violation_counter_1": self.violation_counter_1,
                     "train/lagrangian/violation_counter_2": self.violation_counter_2,
+                    # --- attribution diagnostics ---
+                    # Fraction of population members violating each floor
+                    # (the penalty acts per member, even if the mean is feasible).
+                    "train/ablation/frac_members_violating_shaper": float(jnp.mean(slack_1 < 0.0)),
+                    "train/ablation/frac_members_violating_opponent": float(jnp.mean(slack_2 < 0.0)),
+                    # The linear term rewrites the objective as
+                    # (w_self+mu1)*R1 + (w_opp+mu2)*R2 + const.
+                    "train/ablation/effective_weight_shaper": self.w_self + self.mu1,
+                    "train/ablation/effective_weight_opponent": self.w_opp + self.mu2,
+                    # Term means, and spreads across the population. With
+                    # mean_reduce=True only the spread reaches the ES update.
+                    "train/ablation/base_term_mean": float(base_term.mean()),
+                    "train/ablation/linear_term_mean": float(linear_term.mean()),
+                    "train/ablation/penalty_term_mean": float(penalty_term.mean()),
+                    "train/ablation/base_term_std": float(base_term.std()),
+                    "train/ablation/linear_term_std": float(linear_term.std()),
+                    "train/ablation/penalty_term_std": float(penalty_term.std()),
+                    "train/ablation/w_self": self.w_self,
+                    "train/ablation/w_opp": self.w_opp,
+                    "train/ablation/use_dual": float(self.use_dual),
+                    "train/ablation/use_penalty": float(self.use_penalty),
                 }
                 wandb_log.update(env_stats)
                 for idx, (overall_fitness, gen_fitness) in enumerate(
