@@ -19,6 +19,9 @@
 #   bash W1_ipd_welfare_shaper_att.sh tri 0 ipd=welfare_noquad_shaper_att_v_tabular
 #   bash W1_ipd_welfare_shaper_att.sh tri-debug 0
 
+# nvidia_h100_80gb_hbm3_1g.10gb:1 for 5h30m
+# h100 for 2h
+
 PLATFORM=${1:-tri}
 SEED=${2:-0}
 
