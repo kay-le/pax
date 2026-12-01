@@ -5,9 +5,9 @@
 #   bash W1_ipd_welfare_shaper_att.sh <platform> <seed> [experiment]
 #
 # Platforms:
-#   fir        — Fir cluster, 1×H100, 2h wall time
-#   tri        — Trillium cluster, 1×H100, 2h wall time
-#   tri-debug  — Trillium, 1×H100, 1h, small params, runs twice to test resume
+#   fir        — Fir cluster, 1g.10gb partial H100, 2h wall time
+#   tri        — Trillium cluster, 1g.10gb partial H100, 2h wall time
+#   tri-debug  — Trillium, 1g.10gb partial H100, 1h, small params, runs twice to test resume
 #
 # [experiment] is optional and overrides the EXPERIMENT default below, e.g.
 #   ipd=welfare_shaper_att_v_tabular                  (cell 8, full method)
@@ -37,9 +37,10 @@ if [ -z "$SLURM_JOB_ID" ]; then
             sbatch \
                 --account=def-jtyao_gpu \
                 --job-name=W1_ipd_${EXP_TAG}_s${SEED} \
-                --gpus-per-node=h100:1 \
+                --gpus-per-node=nvidia_h100_80gb_hbm3_1g.10gb:1 \
+                --exclude=fc10512\
                 --cpus-per-task=6 \
-                --mem=10G \
+                --mem=16G \
                 --time=2:00:00 \
                 --output=/scratch/lichenqi/output/%x-%N-%j.out \
                 "$0" "$PLATFORM" "$SEED" "$EXPERIMENT"
@@ -48,9 +49,9 @@ if [ -z "$SLURM_JOB_ID" ]; then
             sbatch \
                 --account=def-jtyao \
                 --job-name=W1_ipd_${EXP_TAG}_s${SEED} \
-                --gpus-per-node=h100:1 \
+                --gpus=nvidia_h100_80gb_hbm3_1g.10gb:1 \
                 --cpus-per-task=6 \
-                --mem=10G \
+                --mem=16G \
                 --time=2:00:00 \
                 --output=/scratch/lichenqi/output/%x-%N-%j.out \
                 "$0" "$PLATFORM" "$SEED" "$EXPERIMENT"
@@ -59,9 +60,9 @@ if [ -z "$SLURM_JOB_ID" ]; then
             sbatch \
                 --account=def-jtyao \
                 --job-name=W1_ipd_dbg_${EXP_TAG}_s${SEED} \
-                --gpus-per-node=h100:1 \
+                --gpus=nvidia_h100_80gb_hbm3_1g.10gb:1 \
                 --cpus-per-task=6 \
-                --mem=10G \
+                --mem=16G \
                 --time=1:00:00 \
                 --output=/scratch/lichenqi/debug_output/%x-%N-%j.out \
                 "$0" "$PLATFORM" "$SEED" "$EXPERIMENT"
