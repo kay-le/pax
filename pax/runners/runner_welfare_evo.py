@@ -703,8 +703,12 @@ class WelfareEvoRunner:
 
             # rho schedule only runs for an active penalty on an active constraint
             # (counters still tick so violation streaks are logged either way).
-            pen_1_on = self.use_penalty and self.constrain_shaper
-            pen_2_on = self.use_penalty and self.constrain_opponent
+            # rho_schedule <= 1.0 means a FIXED rho: the schedule is off, so the
+            # counters are not reset every rho_patience and no bogus
+            # "rho increased" lines are printed.
+            rho_adaptive = self.rho_multiplier > 1.0
+            pen_1_on = self.use_penalty and self.constrain_shaper and rho_adaptive
+            pen_2_on = self.use_penalty and self.constrain_opponent and rho_adaptive
             if pen_1_on and self.violation_counter_1 >= self.rho_patience:
                 self.rho1 = min(self.rho1 * self.rho_multiplier, self.rho_max)
                 self.violation_counter_1 = 0
